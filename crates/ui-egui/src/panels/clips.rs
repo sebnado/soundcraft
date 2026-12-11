@@ -73,6 +73,11 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), if whole { Sense::click_and_drag() } else { Sense::click() });
             resp.context_menu(|ui| {
                 if whole {
+                    if ui.button(crate::localization::text("Open in Waveform Editor")).clicked() {
+                        app.open_waveform_source(SourceId(id), None);
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button(crate::localization::text("Place on New Track")).clicked() {
                         let _ = app.run("clip.place_source", json!({"source": id}));
                         ui.close();
@@ -85,6 +90,14 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                         ui.close();
                     }
                     ui.separator();
+                }
+                if !whole
+                    && let Some((_, clip)) = app.engine.session().find_clip(ClipId(id))
+                    && let Some(source) = clip.source()
+                    && ui.button(crate::localization::text("Open in Waveform Editor")).clicked()
+                {
+                    app.open_waveform_source(source, Some(ClipId(id)));
+                    ui.close();
                 }
                 if !whole && ui.button(crate::localization::text("Auto Rename…")).clicked() {
                     // The selected clips when the row is one of them, otherwise the row's clip.
@@ -118,6 +131,15 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
             );
             if resp.clicked() {
                 let _ = app.run("edit.select", if whole { json!({"sources": [id]}) } else { json!({"clips": [id]}) });
+            }
+            if resp.double_clicked() {
+                if whole {
+                    app.open_waveform_source(SourceId(id), None);
+                } else if let Some((_, clip)) = app.engine.session().find_clip(ClipId(id))
+                    && let Some(source) = clip.source()
+                {
+                    app.open_waveform_source(source, Some(ClipId(id)));
+                }
             }
         }
     });

@@ -13,7 +13,7 @@ impl SoundApp {
     /// recreated with the new player. Refused while recording, which would lose the take; `ui.audio`
     /// then stays the configuration of the open device.
     pub fn apply_audio_config(&mut self, cfg: soundcraft_playback::AudioConfig) -> Result<(), String> {
-        if self.engine.transport.recording {
+        if self.engine.transport.recording || self.waveform_recording.is_some() {
             return Err(crate::localization::text("stop recording before changing the audio device").into());
         }
         self.ui.audio = cfg;
@@ -88,7 +88,8 @@ impl SoundApp {
     /// Stop recording, keeping the take, when the input device or the disk fails, and say as soon
     /// as a slow disk loses input.
     pub(super) fn watch_input(&mut self) {
-        let recording = self.engine.transport.recording;
+        let wave_rec = self.waveform_recording.is_some();
+        let recording = self.engine.transport.recording || wave_rec;
         let Some(r) = &mut self.recorder else { return };
         let Some(trouble) = r.trouble() else {
             let lost = r.lost_ms();
@@ -98,7 +99,9 @@ impl SoundApp {
             }
             return;
         };
-        if recording {
+        if wave_rec {
+            self.stop_waveform_recording();
+        } else if recording {
             self.stop_play();
         }
         let (what, then) = match trouble {
@@ -118,6 +121,9 @@ impl SoundApp {
 
     /// Reopen the audio devices, keeping a take in progress.
     pub fn reconnect_audio(&mut self) {
+        if self.waveform_recording.is_some() {
+            self.stop_waveform_recording();
+        }
         if self.is_playing() || self.engine.transport.recording {
             self.stop_play();
         }

@@ -44,13 +44,27 @@ pub fn note(list: &mut Vec<String>, path: &str) -> bool {
 }
 
 /// "name — folder" for a session path.
-fn label(path: &str) -> String {
+pub fn label(path: &str) -> String {
     let p = Path::new(path);
     let name = p.file_stem().and_then(OsStr::to_str).unwrap_or(path);
     match p.parent().and_then(Path::file_name).and_then(OsStr::to_str) {
         Some(folder) => format!("{name}  —  {folder}"),
         None => name.to_string(),
     }
+}
+
+/// Open a recent session through the save-prompt dialog layer.
+pub fn open_recent(app: &mut SoundApp, path: &str) {
+    if let Err(e) = crate::dialogs::run_or_ask(app, "session.open", json!({"path": path})) {
+        log::warn!("{path}: {e}");
+        app.ui.status = crate::localized_format!("Could not open {path}: {e}", path = path, e = e);
+    }
+}
+
+/// Clear all recent sessions and mark UI prefs dirty so the host saves immediately.
+pub fn clear_recent(app: &mut SoundApp) {
+    app.ui.recent_sessions.clear();
+    app.recent_changed = true;
 }
 
 impl SoundApp {
@@ -106,17 +120,12 @@ pub fn menu(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
         ui.separator();
         if ui.button(crate::localization::text("Clear Recent")).clicked() {
-            app.ui.recent_sessions.clear();
-            app.recent_changed = true;
+            clear_recent(app);
             ui.close();
         }
         if let Some(path) = open {
             ui.close();
-            // Through the dialog layer, so unsaved changes are asked about first.
-            if let Err(e) = crate::dialogs::run_or_ask(app, "session.open", json!({"path": path})) {
-                log::warn!("{path}: {e}");
-                app.ui.status = crate::localized_format!("Could not open {path}: {e}", path = path, e = e);
-            }
+            open_recent(app, &path);
         }
     });
 }

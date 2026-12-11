@@ -13,6 +13,229 @@ pub(crate) fn automation_step_due(pos: Samples, last: Samples, step: Samples) ->
 }
 
 impl SoundApp {
+    /// Switch between Multitrack (`Edit`), `Mix`, and `Waveform` views, stopping waveform preview
+    /// cleanly when leaving Waveform mode.
+    pub fn switch_main_window(&mut self, target: MainWindow) {
+        if self.ui.window == MainWindow::Waveform && target != MainWindow::Waveform {
+            if self.waveform_recording.is_some() {
+                self.stop_waveform_recording();
+            }
+            if self.waveform_playing {
+                self.stop_waveform_preview();
+            }
+        } else if self.ui.window != MainWindow::Waveform && target == MainWindow::Waveform && self.engine.transport.playing {
+            self.stop_play();
+        }
+        self.ui.window = target;
+        if target == MainWindow::Mix {
+            self.focus_mix = self.ui.mix_separate;
+        }
+        if target == MainWindow::Waveform {
+            crate::waveform_editor::ensure_open_source(self);
+        }
+    }
+
+    /// Open `source` (and optional `clip`) in the full-screen Waveform Editor view.
+    pub fn open_waveform_source(&mut self, source: soundcraft_model::SourceId, clip: Option<soundcraft_model::ClipId>) {
+        if self.waveform_recording.is_some() {
+            self.stop_waveform_recording();
+        }
+        if self.engine.transport.playing || self.waveform_playing {
+            self.stop_play();
+        }
+        self.waveform.open(source, clip, &self.engine);
+        self.ui.window = MainWindow::Waveform;
+    }
+
+    /// Start recording microphone audio directly into the open Waveform Editor source (creating a
+    /// new empty wave automatically if none is open, without touching Multitrack tracks).
+    pub(crate) fn start_waveform_recording(&mut self) {
+        if self.waveform_recording.is_some() {
+            return;
+        }
+        if self.waveform_playing {
+            self.stop_waveform_preview();
+        }
+        if self.engine.transport.recording || self.engine.transport.playing {
+            self.stop_play();
+        }
+        if crate::waveform_editor::active_source(self).is_none() {
+            crate::waveform_editor::trigger_new_wave(self);
+        }
+        let Some(sid) = crate::waveform_editor::active_source(self) else {
+            return;
+        };
+        let (target_channels, target_rate, frames) = match self.engine.session().pool.get(sid) {
+            Some(audio) => {
+                (audio.buffer.channels.len().max(1), audio.buffer.sample_rate.max(1), soundcraft_dsp::waveform_ops::frame_len(&audio.buffer.channels))
+            }
+            None => return,
+        };
+
+        self.recorder_failed = false;
+        self.ensure_input();
+        let take_dir = match &self.autosave_dir {
+            Some(d) => d.join("wave-takes"),
+            None => match self.fallback_take_dir() {
+                Ok(d) => d,
+                Err(e) => {
+                    self.ui.status = crate::localized_format!("Cannot record: {e}", e = e);
+                    return;
+                }
+            },
+        };
+        if let Err(e) = soundcraft_engine::autosave::create_folder(&take_dir) {
+            self.ui.status = crate::localized_format!("Cannot record: {e}", e = e);
+            return;
+        }
+        static WAVE_TAKE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = WAVE_TAKE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let take_path = take_dir.join(format!("wave-take-{}-{seq}.wav", std::process::id()));
+
+        let Some(recorder) = &mut self.recorder else {
+            self.ui.status = crate::localization::text("Cannot record: no audio input device available").into();
+            return;
+        };
+        let input_rate = recorder.sample_rate.max(1);
+        let inputs: Vec<usize> =
+            if target_channels <= 1 || recorder.channels <= 1 { vec![0] } else { (0..target_channels.min(recorder.channels)).collect() };
+        let files = soundcraft_playback::record::TakeFiles {
+            samples: soundcraft_engine::io::take_file_samples(input_rate, target_rate),
+            part: soundcraft_engine::io::take_part,
+        };
+        if let Err(err) = recorder.arm(vec![(crate::waveform_editor::WAVEFORM_REC_TRACK, inputs, take_path.clone())], files) {
+            self.ui.status = crate::localized_format!("Cannot record: {err}", err = err);
+            return;
+        }
+        let (insert_at, replace_end) = match self.waveform.selection {
+            Some((a, b)) => (a.min(frames), Some(b.min(frames))),
+            None => (self.waveform.cursor.min(frames), None),
+        };
+        self.lost_shown = 0;
+        self.waveform_recording = Some(crate::waveform_editor::WaveformRecording {
+            source_id: sid,
+            insert_at,
+            replace_end,
+            was_empty: frames == 0,
+            channels: target_channels,
+            target_rate,
+            input_rate,
+            started_at: self.uptime,
+            take_path,
+        });
+        self.ui.status = crate::localization::text("Recording into waveform… press Space or Stop to finish").into();
+    }
+
+    /// Stop active Waveform Editor recording and splice the captured audio into the open wave
+    /// via the undoable `wave.commit_recording` command.
+    pub(crate) fn stop_waveform_recording(&mut self) {
+        let Some(rec) = self.waveform_recording.take() else { return };
+        let (takes, problem) = match &mut self.recorder {
+            Some(r) => r.finish(),
+            None => (Vec::new(), None),
+        };
+        let paths: Vec<std::path::PathBuf> =
+            takes.into_iter().filter(|(tid, _)| *tid == crate::waveform_editor::WAVEFORM_REC_TRACK).map(|(_, p)| p).collect();
+        if paths.is_empty() {
+            let _ = std::fs::remove_file(&rec.take_path);
+            let mut msg = crate::localization::text("Nothing was recorded: no audio input was received").to_owned();
+            if let Some(p) = problem {
+                msg = format!("{msg} ({p})");
+            }
+            self.ui.status = msg;
+            return;
+        }
+        let path_strings: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let mut params = json!({
+            "source": rec.source_id.0,
+            "paths": path_strings,
+            "at": rec.insert_at,
+            "mode": "replace",
+        });
+        if let Some(end) = rec.replace_end {
+            params["end"] = json!(end);
+        }
+        if let Some(cid) = self.waveform.clip_id {
+            params["clip"] = json!(cid.0);
+        }
+        match self.run("wave.commit_recording", params) {
+            Ok(val) => {
+                if let Some(new_sid) = val.get("source").and_then(serde_json::Value::as_u64) {
+                    self.waveform.source_id = Some(soundcraft_model::SourceId(new_sid));
+                }
+                let new_frames = val.get("frames").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                let rec_frames = val.get("recorded_frames").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                let new_ch = val.get("channels").and_then(serde_json::Value::as_u64).unwrap_or(rec.channels as u64) as usize;
+                self.waveform.selection = None;
+                self.waveform.cursor = rec.insert_at.saturating_add(rec_frames).min(new_frames);
+                if rec.was_empty {
+                    self.waveform.zoom_full(new_frames);
+                }
+                self.waveform.sync_with_source(new_frames, new_ch);
+                let secs = rec_frames as f64 / f64::from(rec.target_rate.max(1));
+                let mut msg = format!("Recorded {secs:.2} s (unsaved — File › Save Audio File to save)");
+                if let Some(p) = problem {
+                    msg = format!("{msg} ({p})");
+                }
+                self.ui.status = msg;
+            }
+            Err(err) => {
+                self.ui.status = err;
+            }
+        }
+        for p in &paths {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Play the open Waveform Editor audio isolated from the Multitrack mix (honoring enabled L/R
+    /// channel toggles, cursor position, and optional selection loop).
+    pub(crate) fn start_waveform_preview(&mut self, looped: bool) {
+        let Some(sid) = self.waveform.source_id else { return };
+        let Some(preview) = crate::waveform_editor::build_preview_session(self.engine.session(), sid, &self.waveform.enabled_channels) else {
+            return;
+        };
+        let frames = self.engine.session().pool.get(sid).map_or(0, |a| soundcraft_dsp::waveform_ops::frame_len(&a.buffer.channels)) as Samples;
+        let (from, end, loop_range) = if let Some((a, b)) = self.waveform.selection {
+            let r = Range::new(a as Samples, b as Samples);
+            (a as Samples, Some(b as Samples), looped.then_some(r))
+        } else {
+            let start = (self.waveform.cursor as Samples).min(frames.saturating_sub(1).max(0));
+            let r = Range::new(0, frames);
+            (start, Some(frames), looped.then_some(r))
+        };
+        if let Some(p) = &self.player {
+            p.update_session(preview);
+            p.play(from, end, loop_range);
+        } else {
+            self.sim = Some((from, end, loop_range));
+        }
+        self.waveform_playing = true;
+        self.play_loop = loop_range.filter(|l| soundcraft_playback::loops(*l));
+        self.engine.transport.playing = true;
+        self.engine.transport.position = from;
+    }
+
+    /// Stop standalone Waveform Editor preview playback and restore the Multitrack session.
+    pub(crate) fn stop_waveform_preview(&mut self) {
+        if self.waveform_playing {
+            self.waveform.cursor = self.engine.transport.position.max(0) as usize;
+        }
+        self.stop_play();
+    }
+
+    /// Refresh the live Waveform preview audio buffer after an in-memory edit or L/R channel toggle.
+    pub(crate) fn refresh_waveform_preview_audio(&mut self) {
+        let Some(sid) = self.waveform.source_id else { return };
+        let Some(preview) = crate::waveform_editor::build_preview_session(self.engine.session(), sid, &self.waveform.enabled_channels) else {
+            self.stop_waveform_preview();
+            return;
+        };
+        if let Some(p) = &self.player {
+            p.update_session(preview);
+        }
+    }
+
     pub fn is_playing(&self) -> bool {
         self.engine.transport.playing
     }
@@ -50,10 +273,15 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        let was_wave = self.waveform_playing;
+        self.waveform_playing = false;
         if let Some(p) = &self.player {
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
             p.set_speed(1.0);
             p.stop();
+            if was_wave {
+                p.update_session(self.engine.session_arc());
+            }
         }
         if self.engine.transport.recording {
             self.finish_recording();
@@ -62,6 +290,9 @@ impl SoundApp {
         self.play_loop = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        if was_wave {
+            return;
+        }
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
@@ -429,6 +660,7 @@ impl SoundApp {
                     }
                     self.sim = None;
                     // The old capture belongs to the replaced document, never to the new one.
+                    self.waveform_recording = None;
                     self.recorder = None;
                     self.recorder_failed = false;
                     self.punch = None;

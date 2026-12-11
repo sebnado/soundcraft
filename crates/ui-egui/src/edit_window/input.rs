@@ -415,8 +415,12 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
         && let Some(c) = &hit
     {
         let _ = app.run("edit.select", json!({"clips": [c.id.0]}));
-        if eff == Tool::Grabber && matches!(c.content, ClipContent::Midi { .. }) {
-            app.ui.show_midi_editor = true;
+        if eff == Tool::Grabber {
+            match c.content {
+                ClipContent::Midi { .. } => app.ui.show_midi_editor = true,
+                ClipContent::Audio { source, .. } => app.open_waveform_source(source, Some(c.id)),
+                _ => {}
+            }
         }
     }
 }
@@ -544,6 +548,15 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
     // A clip of the edit selection acts on the whole selection (the commands default to it); any other clip acts alone.
     let in_selection = clip_in_selection(app.engine.session(), c);
     let target = if in_selection { json!({}) } else { json!({"clips": [c.0]}) };
+    if let Some((_, clip)) = app.engine.session().find_clip(c)
+        && let Some(source) = clip.source()
+    {
+        if ui.button(crate::localization::text("Open in Waveform Editor")).clicked() {
+            app.open_waveform_source(source, Some(c));
+            ui.close();
+        }
+        ui.separator();
+    }
     for (label, cmd) in [
         ("Mute/Unmute", "edit.mute_clips"),
         ("Edit Lock/Unlock", "clip.edit_lock"),

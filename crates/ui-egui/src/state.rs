@@ -1,8 +1,9 @@
-/// Which main window is in front (Window › Mix / Edit).
+/// Which main window is in front (Window › Mix / Edit / Waveform Editor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MainWindow {
     Edit,
     Mix,
+    Waveform,
 }
 
 /// Drag-and-drop payload: an audio file (source id) dragged from the Clip List.

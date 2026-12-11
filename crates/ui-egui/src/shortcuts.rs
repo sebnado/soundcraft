@@ -77,6 +77,31 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     if crate::framework::widget_has_keyboard(ctx) || dialog_open(app) {
         return;
     }
+    // In the Waveform Editor, waveform_editor::handle_shortcuts owns Space, Cut/Copy/Paste/Save/
+    // Delete/Zoom; only global Undo/Redo and Mix/Edit toggle pass through here.
+    if app.ui.window == MainWindow::Waveform {
+        let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+        let events: Vec<(Key, Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, mods) in events {
+            let cmd = mods.command && !mods.alt && (!mac || !mods.ctrl);
+            if cmd && !mods.shift && key == Key::Z {
+                let _ = app.run("edit.undo", json!({}));
+            } else if cmd && mods.shift && key == Key::Z {
+                let _ = app.run("edit.redo", json!({}));
+            } else if cmd && !mods.shift && key == Key::Equals {
+                app.switch_main_window(MainWindow::Edit);
+            }
+        }
+        return;
+    }
     // A scripted press is identified by its exact position in this pass's events, not by matching
     // key/modifier values. A fresh host press with the same chord must still run its own action in
     // addition to the scripted one, while a host auto-repeat runs only a zoom command: egui rewrites

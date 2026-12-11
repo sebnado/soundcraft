@@ -41,6 +41,7 @@ pub mod toolbar;
 pub mod updates_ui;
 pub mod video_track;
 pub mod waveform;
+pub mod waveform_editor;
 pub mod widgets;
 
 use serde_json::{Value, json};
@@ -115,6 +116,7 @@ pub struct UiState {
     pub show_audio_health: bool,
     pub show_about: bool,
     pub show_midi_editor: bool,
+    pub show_mixer: bool,
     pub show_universe: bool,
     pub narrow_mix: bool,
     /// Mix window sections: inserts_ae, inserts_fj, sends_ae, sends_fj, io, comments, eq_curve, color.
@@ -205,6 +207,7 @@ impl Default for UiState {
             show_audio_health: false,
             show_about: false,
             show_midi_editor: false,
+            show_mixer: false,
             show_universe: false,
             narrow_mix: false,
             mix_views: vec!["inserts_ae".into(), "sends_ae".into(), "io".into(), "color".into()],
@@ -369,6 +372,11 @@ pub struct SoundApp {
     last_autosave: Option<std::time::Instant>,
     pub dialogs: dialogs::Dialogs,
     pub aaf_import: aaf_import::ImportState,
+    pub waveform: waveform_editor::WaveformEditorState,
+    /// True while standalone Waveform Editor preview playback is driving `player`.
+    pub(crate) waveform_playing: bool,
+    /// Active standalone Waveform Editor microphone recording pass (no track required).
+    pub(crate) waveform_recording: Option<waveform_editor::WaveformRecording>,
     pub(crate) updates_rt: updates_ui::Runtime,
     pub meters: HashMap<TrackId, MeterDisplay>,
     pub main_meter: MeterDisplay,

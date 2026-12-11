@@ -26,18 +26,20 @@ pub enum Panel {
     Tracks,
     Clips,
     Midi,
+    Mixer,
     Memory,
     History,
 }
 
 impl Panel {
-    pub const ALL: &[Self] = &[Self::Canvas, Self::Tracks, Self::Clips, Self::Midi, Self::Memory, Self::History];
+    pub const ALL: &[Self] = &[Self::Canvas, Self::Tracks, Self::Clips, Self::Midi, Self::Mixer, Self::Memory, Self::History];
     fn label(self) -> &'static str {
         match self {
             Self::Canvas => "Session",
             Self::Tracks => "Tracks and Groups",
             Self::Clips => "Clips",
             Self::Midi => "MIDI Editor",
+            Self::Mixer => "Mixer",
             Self::Memory => "Memory Locations",
             Self::History => "Undo History",
         }
@@ -186,11 +188,11 @@ pub fn validate(workspace: &Workspace) -> Result<(), String> {
     Ok(())
 }
 
-/// [`validate`] plus the Mix window's rule: Clips and MIDI stay in Edit.
+/// [`validate`] plus the Mix window's rule: Clips, MIDI and the docked Mixer stay in Edit.
 pub fn validate_mix(workspace: &Workspace) -> Result<(), String> {
     validate(workspace)?;
-    if workspace.layout().contains(&Panel::Clips) || workspace.layout().contains(&Panel::Midi) {
-        return Err("Clips and MIDI panels belong to the Edit window".into());
+    if workspace.layout().contains(&Panel::Clips) || workspace.layout().contains(&Panel::Midi) || workspace.layout().contains(&Panel::Mixer) {
+        return Err("Clips, MIDI and Mixer panels belong to the Edit window".into());
     }
     Ok(())
 }
@@ -450,6 +452,7 @@ fn sync(workspace: &mut Workspace, app: &crate::SoundApp, edit: bool) -> Result<
     if edit {
         set_visible(workspace, Panel::Clips, app.ui.show_clip_list)?;
         set_visible(workspace, Panel::Midi, app.ui.show_midi_editor)?;
+        set_visible(workspace, Panel::Mixer, app.ui.show_mixer)?;
     }
     Ok(())
 }
@@ -462,6 +465,7 @@ fn publish_visibility(app: &mut crate::SoundApp, workspace: &Workspace, edit: bo
     if edit {
         app.ui.show_clip_list = layout.contains(&Panel::Clips);
         app.ui.show_midi_editor = layout.contains(&Panel::Midi);
+        app.ui.show_mixer = layout.contains(&Panel::Mixer);
     }
 }
 
@@ -496,8 +500,8 @@ fn operation(fields: &serde_json::Map<String, Value>) -> Result<DockOperation, S
 /// `ui.dock` and `ui.dock.reset`, applied to the front window's workspace.
 pub fn command(app: &mut crate::SoundApp, id: &str, params: &Value) -> Result<Value, String> {
     let edit = app.ui.window == crate::MainWindow::Edit;
-    if !edit && ["panel", "target"].iter().any(|field| matches!(params.get(*field).and_then(Value::as_str), Some("clips" | "midi"))) {
-        return Err("Clips and MIDI panels belong to the Edit window".into());
+    if !edit && ["panel", "target"].iter().any(|field| matches!(params.get(*field).and_then(Value::as_str), Some("clips" | "midi" | "mixer"))) {
+        return Err("Clips, MIDI and Mixer panels belong to the Edit window".into());
     }
     let fields = match params {
         Value::Object(fields) => fields.clone(),
@@ -706,6 +710,10 @@ impl DockPanels<Panel> for Panels<'_> {
                 ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("soundcraft-midi-body"), ui.max_rect()));
                 minimum_body(ui, vec2(420.0, 260.0), |ui| crate::midi_editor::show(app, ui));
             }
+            Panel::Mixer => {
+                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("soundcraft-mixer-body"), ui.max_rect()));
+                crate::mix_window::docked_content(app, ui);
+            }
             Panel::Memory => crate::panels::memory_locations(app, ui),
             Panel::History => crate::panels::undo_history(app, ui),
         }
@@ -759,7 +767,10 @@ pub fn show(app: &mut crate::SoundApp, ui: &mut egui::Ui, window: crate::MainWin
     // The MIDI body's rect stands for a piano roll on screen (the arrow keys go to it), so only a
     // frame that draws the panel records one: open behind another tab, the old rect is gone.
     if edit {
-        ui.ctx().data_mut(|data| data.remove::<egui::Rect>(egui::Id::unique("soundcraft-midi-body")));
+        ui.ctx().data_mut(|data| {
+            data.remove::<egui::Rect>(egui::Id::unique("soundcraft-midi-body"));
+            data.remove::<egui::Rect>(egui::Id::unique("soundcraft-mixer-body"));
+        });
     }
     refresh_specs(app);
     let shown = app.docks.shown(edit, &workspace);
@@ -808,6 +819,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::Tracks => (vec2(140.0, 120.0), 520.0),
         Panel::Clips => (vec2(180.0, 120.0), 720.0),
         Panel::Midi => (vec2(420.0, 260.0), SizeLimits::BOUND),
+        Panel::Mixer => (vec2(300.0, 220.0), SizeLimits::BOUND),
         Panel::Memory => (vec2(260.0, 160.0), SizeLimits::BOUND),
         Panel::History => (vec2(200.0, 160.0), 720.0),
     };

@@ -5,7 +5,7 @@
 //! Placing a clip overwrites whatever is under it (like the incumbent's Slip mode); Shuffle
 //! mode also ripples later clips.
 
-use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fade, FadeShape, Session, Track, TrackId};
+use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, EditMode, EditState, Fade, FadeShape, Session, Track, TrackId};
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{HashMap, HashSet};
 
@@ -15,6 +15,19 @@ pub const SNAP_TO_GRID: &str = "edit.snap_to_grid";
 pub const SHUFFLE_LOCK: &str = "edit.shuffle_lock";
 /// Edit-state flag: the Grid mode last used was Relative, so choosing Grid again picks it.
 pub const RELATIVE_GRID: &str = "edit.relative_grid";
+/// Edit-state flag: disable automatic crossfading when a moved audio clip overlaps another.
+/// Stored inverted so auto-crossfade is on by default in new sessions.
+pub const AUTO_CROSSFADE_OFF: &str = "options.auto_crossfade.off";
+
+/// Whether moving an audio clip across another on the same track automatically overlaps and crossfades them.
+pub fn auto_crossfade(s: &Session) -> bool {
+    auto_crossfade_edit(&s.edit)
+}
+
+/// Whether automatic clip crossfading is enabled in `edit`.
+pub fn auto_crossfade_edit(edit: &EditState) -> bool {
+    !edit.flag(AUTO_CROSSFADE_OFF)
+}
 
 /// Context needed to split MIDI clips in musical time.
 #[derive(Clone, Copy)]
@@ -633,15 +646,48 @@ fn join_gain_env(l: &mut Clip, r: &Clip) {
     }
 }
 
-/// Move clips by `delta`, overwriting what they land on; `dest` sends whole tracks of them
-/// elsewhere (see [`destinations`]). Same-track moves clamped to zero leave all material intact.
+/// Move clips by `delta`, using the session's Auto-Crossfade setting; `dest` sends whole tracks
+/// of them elsewhere (see [`destinations`]). Same-track moves clamped to zero leave all material intact.
 pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> usize {
+    let xfade = auto_crossfade(s);
+    move_clips_with_auto_crossfade(s, ids, delta, dest, xfade)
+}
+
+/// Move clips by `delta`; when `auto_xfade` is true, partial overlaps between audio clips stay
+/// overlapped with matching equal-power crossfades instead of overwriting the stationary clip.
+pub fn move_clips_with_auto_crossfade(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)], auto_xfade: bool) -> usize {
     let ids: HashSet<ClipId> = ids.iter().copied().collect();
     // Limit the shift before removing any clips, so a stationary edit cannot overwrite overlaps.
     let limit = s.tracks.iter().flat_map(|t| t.clips()).filter(|c| ids.contains(&c.id) && !locked(c)).map(|c| c.start.saturating_neg()).max();
     let delta = delta.max(limit.unwrap_or(0));
     if delta == 0 && dest.iter().all(|(from, to)| from == to) {
         return 0;
+    }
+    // Before lifting moving clips, remember any stationary crossfade partners whose fade length
+    // matched the previous overlap so pulling clips apart cleans up stale auto-crossfades.
+    let mut old_partner_fades: Vec<(TrackId, ClipId, bool, Samples)> = Vec::new();
+    let mut old_moving_fades: HashMap<ClipId, (Option<Samples>, Option<Samples>)> = HashMap::new();
+    if auto_xfade {
+        for t in &s.tracks {
+            let clips = t.clips();
+            for m in clips.iter().filter(|c| ids.contains(&c.id) && !locked(c) && c.is_audio()) {
+                for o in clips.iter().filter(|c| !ids.contains(&c.id) && !locked(c) && c.is_audio()) {
+                    if o.start < m.start && o.end() > m.start && o.end() < m.end() {
+                        let ov = o.end() - m.start;
+                        old_partner_fades.push((t.id, o.id, false, ov));
+                        if m.fade_in.len == ov {
+                            old_moving_fades.entry(m.id).or_default().0 = Some(ov);
+                        }
+                    } else if o.start > m.start && o.start < m.end() && o.end() > m.end() {
+                        let ov = m.end() - o.start;
+                        old_partner_fades.push((t.id, o.id, true, ov));
+                        if m.fade_out.len == ov {
+                            old_moving_fades.entry(m.id).or_default().1 = Some(ov);
+                        }
+                    }
+                }
+            }
+        }
     }
     let mut moving: Vec<(TrackId, Clip)> = Vec::new();
     for t in &mut s.tracks {
@@ -657,13 +703,130 @@ pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(Trac
             });
         }
     }
+    if auto_xfade {
+        for (tid, cid, is_in, ov) in old_partner_fades {
+            if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut())
+                && let Some(c) = pl.clips.iter_mut().find(|c| c.id == cid)
+            {
+                if is_in && c.fade_in.len == ov {
+                    c.fade_in = Fade::default();
+                } else if !is_in && c.fade_out.len == ov {
+                    c.fade_out = Fade::default();
+                }
+            }
+        }
+    }
     let n = moving.len();
-    let placed = moving.into_iter().map(|(tid, mut c)| {
-        c.start = c.start.saturating_add(delta);
-        (lands(dest, tid), c)
-    });
-    put_clips(s, placed.collect());
+    let placed: Vec<(TrackId, Clip)> = moving
+        .into_iter()
+        .map(|(tid, mut c)| {
+            if let Some((old_in, old_out)) = old_moving_fades.get(&c.id) {
+                if old_in.is_some_and(|ov| c.fade_in.len == ov) {
+                    c.fade_in = Fade::default();
+                }
+                if old_out.is_some_and(|ov| c.fade_out.len == ov) {
+                    c.fade_out = Fade::default();
+                }
+            }
+            c.start = c.start.saturating_add(delta);
+            (lands(dest, tid), c)
+        })
+        .collect();
+    if auto_xfade {
+        put_clips_auto_crossfade(s, placed);
+    } else {
+        put_clips(s, placed);
+    }
     n
+}
+
+/// Overlap ranges on `track` that will auto-crossfade when a moving audio clip lands at `placed`.
+pub fn preview_auto_crossfades(s: &Session, track: TrackId, moving_ids: &[ClipId], placed: Range) -> Vec<Range> {
+    if placed.is_empty() || !auto_crossfade(s) || s.edit.edit_mode == EditMode::Shuffle {
+        return Vec::new();
+    }
+    let Some(tr) = s.track(track) else { return Vec::new() };
+    let mut out = Vec::new();
+    for o in tr.clips() {
+        if moving_ids.contains(&o.id) || locked(o) || !o.is_audio() {
+            continue;
+        }
+        if o.start < placed.start && o.end() > placed.start && o.end() < placed.end {
+            out.push(Range::new(placed.start, o.end()));
+        } else if o.start > placed.start && o.start < placed.end && o.end() > placed.end {
+            out.push(Range::new(o.start, placed.end));
+        }
+    }
+    out
+}
+
+fn auto_fade(existing: Fade, len: Samples) -> Fade {
+    if len <= 0 {
+        Fade::default()
+    } else if existing.len > 0 {
+        Fade { len, shape: existing.shape, curvature: existing.curvature }
+    } else {
+        Fade { len, shape: FadeShape::EqualPower, curvature: 0.0 }
+    }
+}
+
+/// Place moved clips with automatic crossfades where an audio clip partially overlaps a stationary
+/// audio clip on one edge; fully covered or enclosed clips are overwritten as usual.
+fn put_clips_auto_crossfade(s: &mut Session, mut placed: Vec<(TrackId, Clip)>) {
+    for (t, c) in &mut placed {
+        if !c.is_audio() {
+            clear_range(s, *t, c.range(), false);
+            continue;
+        }
+        let mut partners: Vec<Clip> = Vec::new();
+        let mut left_ov: Samples = 0;
+        let mut right_ov: Samples = 0;
+        if let Some(pl) = s.track_mut(*t).and_then(|tr| tr.playlist_mut()) {
+            pl.clips.retain(|o| {
+                if !locked(o) && o.is_audio() {
+                    let partial_left = o.start < c.start && o.end() > c.start && o.end() < c.end();
+                    let partial_right = o.start > c.start && o.start < c.end() && o.end() > c.end();
+                    if partial_left {
+                        let ov = (o.end() - c.start).min(o.length).min(c.length);
+                        let mut kept = o.clone();
+                        kept.fade_out = auto_fade(kept.fade_out, ov);
+                        left_ov = left_ov.max(ov);
+                        partners.push(kept);
+                        return false;
+                    }
+                    if partial_right {
+                        let ov = (c.end() - o.start).min(o.length).min(c.length);
+                        let mut kept = o.clone();
+                        kept.fade_in = auto_fade(kept.fade_in, ov);
+                        right_ov = right_ov.max(ov);
+                        partners.push(kept);
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        clear_range(s, *t, c.range(), false);
+        if left_ov > 0 {
+            c.fade_in = auto_fade(c.fade_in, left_ov.min(c.length));
+        }
+        if right_ov > 0 {
+            let max_right = c.length.saturating_sub(c.fade_in.len).max(0);
+            c.fade_out = auto_fade(c.fade_out, right_ov.min(max_right));
+        }
+        if !partners.is_empty()
+            && let Some(pl) = s.track_mut(*t).and_then(|tr| tr.playlist_mut())
+        {
+            pl.clips.extend(partners);
+            pl.sort();
+        }
+    }
+    for (t, c) in placed {
+        if let Some(pl) = s.track_mut(t).and_then(|t| t.playlist_mut()) {
+            pl.clips.push(c);
+            pl.sort();
+        }
+    }
 }
 
 /// Place moved clips, overwriting what they cover but not each other, so a crossfaded pair

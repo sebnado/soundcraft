@@ -60,15 +60,63 @@ pub fn separate_closed(app: &mut SoundApp) {
 /// Draw the horizontal Mix window strips for visible non-video tracks, scroll one requested strip into view and open
 /// New Tracks when the space past the last strip is double-clicked.
 pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
+    render_strips(app, ui, false);
+}
+
+/// Draw the mixer docked inside the Edit window (below the tracks), with quick view toggles and
+/// two-axis scrolling so channel strips stay usable at half-window height.
+pub(crate) fn docked_content(app: &mut SoundApp, ui: &mut Ui) {
+    let t = Tokens::current();
+    ui.painter().rect_filled(ui.max_rect(), 0.0, t.window_bg);
+    egui::Panel::top(ui.scope_id().with("docked_mixer_bar")).exact_size(24.0).frame(egui::Frame::NONE.fill(t.panel_bg2)).show(ui, |ui| {
+        docked_toolbar(app, ui);
+    });
+    render_strips(app, ui, true);
+}
+
+fn docked_toolbar(app: &mut SoundApp, ui: &mut Ui) {
+    let t = Tokens::current();
+    ui.horizontal_centered(|ui| {
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let views = app.ui.mix_views.clone();
+        let all = views.iter().any(|x| x == "all");
+        for (label, section) in [("Preamp", "mic_preamps"), ("Inserts", "inserts_ae"), ("Sends", "sends_ae"), ("I/O", "io"), ("EQ", "eq_curve")] {
+            let on = all || views.iter().any(|v| v == section);
+            let text = egui::RichText::new(crate::localization::text(label)).font(bold(10.0)).color(if on { Color32::WHITE } else { t.text_dim });
+            let btn = ui.add(egui::Button::new(text).selected(on).min_size(vec2(0.0, 18.0)));
+            if btn.clicked() {
+                let _ = app.run("view.mix_section", json!({"section": section}));
+            }
+        }
+        let narrow_on = app.ui.narrow_mix;
+        let narrow_text =
+            egui::RichText::new(crate::localization::text("Narrow")).font(bold(10.0)).color(if narrow_on { Color32::WHITE } else { t.text_dim });
+        if ui.add(egui::Button::new(narrow_text).selected(narrow_on).min_size(vec2(0.0, 18.0))).clicked() {
+            let _ = app.run("window.narrow_mix", json!({}));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(6.0);
+            let full_text = egui::RichText::new(crate::localization::text("Full Mix")).font(regular(10.0)).color(t.text_dim);
+            if ui.add(egui::Button::new(full_text).min_size(vec2(0.0, 18.0))).clicked() {
+                let _ = app.run("window.mix", json!({}));
+            }
+        });
+    });
+}
+
+fn render_strips(app: &mut SoundApp, ui: &mut Ui, docked: bool) {
     let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|x| !x.hidden && x.kind != TrackKind::Video).map(|x| x.id).collect();
     // Taken for this frame only: a strip that isn't drawn (hidden track) must not scroll the Mix
     // whenever it comes back. A request made during this frame (the strip's menu) waits for the next.
     let scroll_to = app.mix_scroll_into_view.take();
-    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+    let scroll =
+        if docked { egui::ScrollArea::both().id_salt("docked_mixer_scroll") } else { egui::ScrollArea::horizontal().id_salt("mix_window_scroll") };
+    scroll.auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             for id in ids {
-                strip(app, ui, id, scroll_to == Some(id));
+                strip(app, ui, id, scroll_to == Some(id), docked);
             }
             let rest = Rect::from_min_max(pos2(ui.cursor().min.x, ui.clip_rect().min.y), ui.clip_rect().max);
             if rest.width() > 4.0 && ui.interact(rest, ui.scope_id().with("past_strips"), Sense::click()).double_clicked() {
@@ -164,13 +212,59 @@ impl StripCtx<'_> {
     }
 }
 
-fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
+fn strip_min_height(views: &[String], all: bool, inner_w: f32, surround: bool, has_height: bool, has_pan: bool, min_fader_h: f32) -> f32 {
+    let shows = |view: &str| all || views.iter().any(|x| x == view);
+    let mut h = 4.0;
+    if shows("mic_preamps") {
+        h += 38.0;
+    }
+    if shows("instruments") {
+        h += 38.0;
+    }
+    if shows("object") {
+        h += 24.0;
+    }
+    for key in ["inserts_ae", "inserts_fj", "sends_ae", "sends_fj"] {
+        if shows(key) {
+            h += 105.0;
+        }
+    }
+    if shows("eq_curve") {
+        h += 44.0;
+    }
+    if shows("comments") {
+        h += 48.0;
+    }
+    if shows("io") {
+        h += 86.0;
+    }
+    h += 22.0; // group selector
+    if surround {
+        let size = (inner_w - 4.0).min(88.0);
+        let rows = if has_height { 2.0 } else { 1.0 };
+        h += size + rows * 11.0 + 6.0;
+    } else if has_pan {
+        h += 54.0;
+    }
+    h += 48.0; // toggle rows
+    h + min_fader_h + STRIP_FOOT_H
+}
+
+fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool, docked: bool) {
     let t = Tokens::current();
     let session = app.engine.session_arc();
     let Some(track) = session.track(id) else { return };
     let narrow = app.ui.narrow_mix;
     let w = strip_width(narrow);
-    let h = ui.available_height().max(560.0);
+    let inner_w = w - 8.0;
+    let views = app.ui.mix_views.clone();
+    let all = views.iter().any(|x| x == "all");
+    let min_fader_h = if docked { 96.0 } else { 120.0 };
+    let surround = surround_panned(app, track);
+    let out_fmt = output_format(app, track);
+    let has_pan = !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca;
+    let min_h = strip_min_height(&views, all, inner_w, surround, out_fmt.has_height(), has_pan, min_fader_h);
+    let h = if docked { ui.available_height().max(min_h) } else { ui.available_height().max(min_h).max(560.0) };
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     if scroll_here {
         // egui stops `item_spacing` short of the edge (the scroll area's, not the strips' 1 pt),
@@ -183,10 +277,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
     vgradient(ui.painter(), r, shade(bg, 0.06), bg);
     ui.painter().vline(r.min.x + 0.5, r.y_range(), Stroke::new(1.0, t.edge_light));
     let mut y = r.min.y + 4.0;
-    let inner_w = w - 8.0;
     let x0 = r.min.x + 4.0;
-    let views = app.ui.mix_views.clone();
-    let all = views.iter().any(|x| x == "all");
     let cx = StripCtx { track, id, r, w, x0, inner_w, narrow, selected, views, all };
     // Preamp, instrument and object rows keep their height on every strip so sections line up;
     // their controls only appear on tracks with an input.
@@ -200,7 +291,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
     y = group_selector(app, ui, &cx, y);
     y = pan_section(app, ui, &cx, y);
     y = toggle_rows(app, ui, &cx, y);
-    fader_and_meter(app, ui, &cx, y);
+    fader_and_meter(app, ui, &cx, y, min_fader_h);
     name_and_readout(app, ui, &cx);
 }
 
@@ -582,11 +673,11 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
 }
 
 /// The fader and its meter.
-fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
+fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, min_fader_h: f32) {
     let StripCtx { track, id, narrow, x0, inner_w, r, .. } = *cx;
     let t = Tokens::current();
     // Fader + meter.
-    let fh = (r.max.y - STRIP_FOOT_H - y).max(120.0);
+    let fh = (r.max.y - STRIP_FOOT_H - y).max(min_fader_h);
     let wide_meter = (if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format }).channels() > 2;
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
     if let Some(db) = fader(ui, fr, track.mixer.volume_db, ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name)) {

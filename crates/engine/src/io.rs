@@ -253,15 +253,20 @@ pub(crate) fn write_path(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Res
 }
 
 /// Import a movie: a Video track clip spanning the picture (the movie is referenced by `path`,
-/// never copied) plus its audio on a new audio track when it has a usable audio stream. Fails
-/// only when the file has neither a readable picture nor audio.
+/// never copied) plus its audio on a new audio track when it has a usable audio stream. Videos
+/// without an audio stream import their picture track cleanly on its own. Fails only when the
+/// file has neither a readable picture nor audio.
 pub fn import_video_bytes(e: &mut Engine, path: &str, bytes: Vec<u8>, at: Samples) -> Result<Value> {
     let stem = Path::new(path).file_stem().and_then(OsStr::to_str).unwrap_or("Video").to_string();
     let ext = Path::new(path).extension().and_then(OsStr::to_str).unwrap_or("mp4").to_ascii_lowercase();
     let bytes: Arc<[u8]> = bytes.into();
     let movie = soundcraft_video::Movie::open(Arc::clone(&bytes)).map(|m| m.info().clone());
     let audio_name = format!("{stem} audio.{}", if ext == "mov" { "mp4" } else { ext.as_str() });
-    let audio = import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
+    let audio = if movie.as_ref().is_ok_and(|info| !info.has_audio) {
+        Err(EngineError::Io("no audio stream".into()))
+    } else {
+        import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at)
+    };
     let info = match (movie, &audio) {
         (Ok(info), _) => info,
         (Err(verr), Ok(a)) => {
@@ -305,7 +310,9 @@ pub fn import_video_bytes(e: &mut Engine, path: &str, bytes: Vec<u8>, at: Sample
     if !info.decodable {
         e.message(format!("{stem}: {} pictures cannot be shown yet; the Video track shows the clip only", info.codec_detail));
     }
-    if let Err(err) = &audio {
+    if info.has_audio
+        && let Err(err) = &audio
+    {
         e.message(format!("{stem}: no usable audio stream ({err})"));
     }
     Ok(json!({

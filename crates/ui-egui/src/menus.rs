@@ -17,6 +17,9 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.edit", "Edit", "Window > Edit", Some("Cmd+=")),
     ("window.toggle_mix_edit", "Toggle Mix/Edit", "", Some("Cmd+=")),
     ("window.mix_separate", "Mix in Separate Window", "", None),
+    ("window.docked_mixer", "Docked Mixer", "", None),
+    ("window.waveform", "Waveform Editor", "", None),
+    ("wave.open_audio", "Open Audio File…", "", None),
     ("window.transport", "Transport", "Window > Transport", Some("Cmd+1")),
     ("window.big_counter", "Big Counter", "Window > Big Counter", Some("Cmd+3")),
     ("window.memory_locations", "Memory Locations", "Window > Memory Locations", Some("Cmd+5")),
@@ -165,6 +168,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "session.new",
     "file.import_audio",
     "file.import_midi",
+    "file.import_video",
     "session.open",
     "session.save",
     "session.save_as",
@@ -271,6 +275,14 @@ pub fn tree() -> Vec<MenuNode> {
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         clip.children.rotate_right(1);
     }
+    // Not in the incumbent catalog: automatic crossfades when audio clips are dragged over one
+    // another sit right under Layered Editing in Options.
+    if let Some(options) = roots.iter_mut().find(|n| n.path == "Options") {
+        let at = options.children.iter().position(|n| n.path == "Options > Layered Editing").map_or(options.children.len(), |i| i + 1);
+        options
+            .children
+            .insert(at, MenuNode { label: "Auto-Crossfade Clips".into(), path: "Options > Auto-Crossfade Clips".into(), children: Vec::new() });
+    }
     for (path, _) in MENU_WINDOWS {
         insert_path(&mut roots, path);
     }
@@ -318,6 +330,36 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                     menu_node(app, ui, c, &extra);
                                     if c.path == "File > Open" {
                                         crate::recent::menu(app, ui);
+                                        if ui
+                                            .add_enabled(
+                                                app.waveform_recording.is_none(),
+                                                egui::Button::new(crate::localization::text("New Audio File")),
+                                            )
+                                            .clicked()
+                                        {
+                                            invoke_menu(app, "wave.new", "");
+                                            ui.close();
+                                        }
+                                        if ui.button(crate::localization::text("Open Audio File…")).clicked() {
+                                            invoke_menu(app, "wave.open_audio", "");
+                                            ui.close();
+                                        }
+                                    }
+                                    if c.path == "File > Revert Session to Saved..." {
+                                        ui.separator();
+                                        for (id, fallback) in [
+                                            ("wave.save", "Save Audio File"),
+                                            ("wave.save_as", "Save Audio File As…"),
+                                            ("wave.revert", "Revert Audio File"),
+                                        ] {
+                                            let (enabled, _) = item_state(app, "", Some(id));
+                                            let label = live_label(app, Some(id)).unwrap_or_else(|| crate::localization::text(fallback).to_string());
+                                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                                invoke_menu(app, id, "");
+                                                ui.close();
+                                            }
+                                        }
+                                        ui.separator();
                                     }
                                     if c.path == "Track > New..." {
                                         instrument_menu(app, ui);
@@ -331,6 +373,25 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                 }
                                 if root.path == "Window" {
                                     ui.separator();
+                                    let mut in_wave = app.ui.window == MainWindow::Waveform;
+                                    if ui
+                                        .checkbox(&mut in_wave, crate::localization::text("Waveform Editor"))
+                                        .on_hover_text(crate::localization::text("Open the full-screen destructive Waveform Editor"))
+                                        .changed()
+                                    {
+                                        let target = if in_wave { "window.waveform" } else { "window.edit" };
+                                        let _ = run_ui_command(app, target, &json!({}));
+                                        ui.close();
+                                    }
+                                    let mut docked_mixer = app.ui.show_mixer;
+                                    if ui
+                                        .checkbox(&mut docked_mixer, crate::localization::text("Docked Mixer"))
+                                        .on_hover_text(crate::localization::text("Show the mixer below the tracks in the Edit window"))
+                                        .changed()
+                                    {
+                                        let _ = run_ui_command(app, "window.docked_mixer", &json!({"value": docked_mixer}));
+                                        ui.close();
+                                    }
                                     let mut separate = app.ui.mix_separate;
                                     if ui
                                         .checkbox(&mut separate, crate::localization::text("Mix in Separate Window"))
@@ -349,10 +410,11 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                     "{}{}  —  {}",
                     app.engine.session().name,
                     if app.engine.is_dirty() { " *" } else { "" },
-                    if app.ui.window == MainWindow::Edit || app.ui.mix_separate {
-                        crate::localization::text("Edit")
-                    } else {
-                        crate::localization::text("Mix")
+                    match app.ui.window {
+                        MainWindow::Edit => crate::localization::text("Edit"),
+                        MainWindow::Waveform => crate::localization::text("Waveform"),
+                        MainWindow::Mix if app.ui.mix_separate => crate::localization::text("Edit"),
+                        MainWindow::Mix => crate::localization::text("Mix"),
                     }
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -427,6 +489,11 @@ pub fn item_state(app: &SoundApp, path: &str, id: Option<&str>) -> (bool, bool) 
     } else {
         match id {
             Some("setup.preferences") => preferences_menu_enabled(app),
+            Some("wave.new") => app.waveform_recording.is_none(),
+            Some("wave.open_audio") => app.waveform_recording.is_none(),
+            Some("wave.save") => app.waveform_recording.is_none() && crate::waveform_editor::can_save_active(app),
+            Some("wave.save_as") => app.waveform_recording.is_none() && crate::waveform_editor::active_source(app).is_some(),
+            Some("wave.revert") => app.waveform_recording.is_none() && crate::waveform_editor::can_revert_active(app),
             Some(i)
                 if i.starts_with("window.")
                     || i.starts_with("view.mix_section")
@@ -444,7 +511,7 @@ pub fn item_state(app: &SoundApp, path: &str, id: Option<&str>) -> (bool, bool) 
 /// Preferences cannot replace audio resources while transport is active or another Preferences
 /// instance is already modal.
 fn preferences_menu_enabled(app: &SoundApp) -> bool {
-    !app.ui.show_preferences && !app.is_playing() && !app.engine.transport.recording
+    !app.ui.show_preferences && !app.is_playing() && !app.engine.transport.recording && app.waveform_recording.is_none()
 }
 
 fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
@@ -460,6 +527,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.tab_to_transient") => e.tab_to_transient,
         Some("options.automation_follows_edit") => e.automation_follows_edit,
         Some("options.markers_follow_edit") => e.markers_follow_edit,
+        Some("options.auto_crossfade") => soundcraft_engine::edit::auto_crossfade_edit(e),
         Some("options.click") => e.click,
         Some("options.delay_compensation") => e.delay_compensation,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
@@ -467,6 +535,9 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("view.main_counter") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.main_counter.id() == r),
         Some("window.mix") => app.ui.window == MainWindow::Mix,
         Some("window.edit") => app.ui.window == MainWindow::Edit,
+        Some("window.waveform") => app.ui.window == MainWindow::Waveform,
+        Some("window.docked_mixer") => app.ui.show_mixer,
+        Some("window.mix_separate") => app.ui.mix_separate,
         Some("window.track_list") => app.ui.show_tracks_list,
         Some("window.clip_list_view") | Some("window.clip_list") => app.ui.show_clip_list,
         Some("window.narrow_mix") => app.ui.narrow_mix,
@@ -589,6 +660,9 @@ pub fn live_label(app: &SoundApp, id: Option<&str>) -> Option<String> {
             || crate::localization::text("Can't Redo").into(),
             |l| crate::localized_format!("Redo {l}", l = crate::localization::text(l)),
         )),
+        "wave.save" => Some(crate::waveform_editor::file_menu_label(app, "Save Audio File")),
+        "wave.save_as" => Some(crate::waveform_editor::file_menu_label(app, "Save Audio File As…")),
+        "wave.revert" => Some(crate::waveform_editor::file_menu_label(app, "Revert Audio File")),
         _ => None,
     }
 }
@@ -601,6 +675,32 @@ pub fn invoke_menu(app: &mut SoundApp, id: &str, path: &str) {
     }
     if id == "setup.preferences" {
         let _ = app.run(id, json!({"value": true}));
+        return;
+    }
+    if id == "wave.new" {
+        crate::waveform_editor::trigger_new_wave(app);
+        return;
+    }
+    if id == "wave.open_audio" {
+        crate::waveform_editor::trigger_open_audio(app);
+        return;
+    }
+    if id == "wave.save" {
+        if let Some(sid) = crate::waveform_editor::active_source(app) {
+            crate::waveform_editor::trigger_save(app, sid);
+        }
+        return;
+    }
+    if id == "wave.save_as" {
+        if let Some(sid) = crate::waveform_editor::active_source(app) {
+            crate::waveform_editor::trigger_save_as(app, sid);
+        }
+        return;
+    }
+    if id == "wave.revert" {
+        if let Some(sid) = crate::waveform_editor::active_source(app) {
+            crate::waveform_editor::trigger_revert(app, sid);
+        }
         return;
     }
     if let Some((_, w)) = MENU_WINDOWS.iter().find(|(p, _)| *p == path)
@@ -694,8 +794,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({})
         }
         "window.mix" => {
-            app.ui.window = MainWindow::Mix;
-            app.focus_mix = app.ui.mix_separate;
+            app.switch_main_window(MainWindow::Mix);
             json!({"window": "mix"})
         }
         "window.mix_separate" => {
@@ -703,16 +802,31 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.focus_mix = app.ui.mix_separate;
             v
         }
+        "window.docked_mixer" => toggle(&mut app.ui.show_mixer),
         "window.edit" => {
-            app.ui.window = MainWindow::Edit;
+            app.switch_main_window(MainWindow::Edit);
             json!({"window": "edit"})
         }
+        "window.waveform" => {
+            app.switch_main_window(MainWindow::Waveform);
+            json!({"window": "waveform"})
+        }
+        "wave.open_audio" => {
+            if let Some(path) = p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                let at = app.engine.session().edit.selection.start;
+                crate::import::start(app, json!({"path": path, "at": at, "open_in_waveform": true}));
+            } else {
+                crate::waveform_editor::trigger_open_audio(app);
+            }
+            json!({"ok": true})
+        }
         "window.toggle_mix_edit" => {
-            if app.ui.mix_separate {
+            if app.ui.mix_separate && app.ui.window != MainWindow::Waveform {
                 // Both are on screen: bring the Mix window forward instead.
                 app.focus_mix = true;
             } else {
-                app.ui.window = if app.ui.window == MainWindow::Edit { MainWindow::Mix } else { MainWindow::Edit };
+                let target = if app.ui.window == MainWindow::Edit { MainWindow::Mix } else { MainWindow::Edit };
+                app.switch_main_window(target);
             }
             json!({"window": app.ui.window})
         }

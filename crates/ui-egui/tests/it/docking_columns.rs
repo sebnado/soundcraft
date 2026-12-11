@@ -256,3 +256,30 @@ fn a_floating_list_closed_beside_its_shown_dock_reopens_floating() {
     h.run_steps(4);
     assert_eq!(h.state().ui.docking.layout().floating.iter().find(|w| w.contains(&Panel::Clips)).map(|w| w.rect), Some(floated));
 }
+
+#[test]
+fn docked_mixer_opens_below_the_tracks_and_stays_in_edit() {
+    use craft_behavior::dock::DockPlacement;
+    let mut h = harness(None, 1400.0, 1.0);
+    h.run_steps(3);
+    assert!(!h.state().ui.show_mixer);
+    h.state_mut().run("window.docked_mixer", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.show_mixer);
+    let layout = h.state().ui.docking.layout();
+    let mixer_loc = layout.location(&Panel::Mixer).unwrap();
+    assert_eq!((mixer_loc.anchor, mixer_loc.placement), (Some(Panel::Canvas), DockPlacement::Split(DockSide::Bottom)));
+    let mixer_body = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique("soundcraft-mixer-body"))).unwrap();
+    assert!(mixer_body.height() > 100.0 && mixer_body.top() > 100.0, "mixer {mixer_body:?}");
+    docking::validate(&h.state().ui.docking).unwrap();
+
+    // Toggling off closes the docked mixer cleanly.
+    h.state_mut().run("window.docked_mixer", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(!h.state().ui.show_mixer);
+    assert!(!h.state().ui.docking.layout().contains(&Panel::Mixer));
+
+    // In the Mix window, opening the docked Mixer panel is refused.
+    h.state_mut().run("window.mix", json!({})).unwrap();
+    assert!(h.state_mut().run("ui.dock", json!({"operation":"open","panel":"mixer"})).is_err());
+}

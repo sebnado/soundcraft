@@ -63,6 +63,9 @@ impl SoundApp {
             last_autosave: None,
             dialogs: dialogs::Dialogs::default(),
             aaf_import: aaf_import::ImportState::default(),
+            waveform: crate::waveform_editor::WaveformEditorState::default(),
+            waveform_playing: false,
+            waveform_recording: None,
             updates_rt: updates_ui::Runtime::default(),
             meters: HashMap::new(),
             main_meter: MeterDisplay::default(),
@@ -246,9 +249,17 @@ impl SoundApp {
         self.watch_input();
         // Stop the old playback before sending a replacement session to the audio thread.
         self.handle_transport(dt);
+        if self.waveform_playing && !self.engine.transport.playing {
+            self.waveform_playing = false;
+            if let Some(p) = &self.player {
+                p.update_session(self.engine.session_arc());
+            }
+        }
         if self.engine.revision != self.last_rev {
             self.last_rev = self.engine.revision;
-            if let Some(p) = &self.player {
+            if self.waveform_playing {
+                self.refresh_waveform_preview_audio();
+            } else if let Some(p) = &self.player {
                 p.update_session(self.engine.session_arc());
             }
         }
@@ -383,10 +394,11 @@ impl SoundApp {
         if !self.native_menu_bar {
             menus::menu_bar(self, ui);
         }
-        // With the Mix window in its own native window, the main window keeps Edit.
-        match if self.ui.mix_separate { MainWindow::Edit } else { self.ui.window } {
+        // With the Mix window in its own native window, the main window shows Edit or Waveform.
+        match if self.ui.mix_separate && self.ui.window == MainWindow::Mix { MainWindow::Edit } else { self.ui.window } {
             MainWindow::Edit => edit_window::show(self, ui),
             MainWindow::Mix => mix_window::show(self, ui),
+            MainWindow::Waveform => crate::waveform_editor::show(self, ui),
         }
         if self.ui.mix_separate {
             mix_window::show_separate(self, &ctx);
@@ -449,8 +461,9 @@ impl SoundApp {
             crate::control::issue_screenshots(self, &ctx);
         }
         // Here, not in logic(): a covered or minimized window runs only logic(), with no vsync to pace it.
-        if self.meters_live() {
-            let hz = if self.ui.window == MainWindow::Mix { 60 } else { 30 };
+        let wave_active = self.waveform_playing || self.waveform_recording.is_some();
+        if self.meters_live() || wave_active {
+            let hz = if self.ui.window == MainWindow::Mix || self.ui.show_mixer || wave_active { 60 } else { 30 };
             ctx.request_repaint_after(std::time::Duration::from_millis(1000 / hz));
         } else if self.main_meter.is_moving() || self.meters.values().any(MeterDisplay::is_moving) {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));

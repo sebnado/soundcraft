@@ -146,9 +146,19 @@ fn finish(app: &mut SoundApp) {
 }
 
 /// Runs `file.import_audio` on this thread; the status line shows a failure. True on success.
-fn run_now(app: &mut SoundApp, params: Value) -> bool {
+fn run_now(app: &mut SoundApp, mut params: Value) -> bool {
+    let open_waveform = params.as_object_mut().and_then(|o| o.remove("open_in_waveform")).and_then(|v| v.as_bool()).unwrap_or(false);
     match app.run("file.import_audio", params) {
-        Ok(_) => true,
+        Ok(val) => {
+            if open_waveform
+                && let Some(first) = val.get("imported").and_then(Value::as_array).and_then(|a| a.first())
+                && let Some(sid) = first.get("source").and_then(Value::as_u64)
+            {
+                let cid = first.get("clip").and_then(Value::as_u64).map(soundcraft_model::ClipId);
+                app.open_waveform_source(soundcraft_model::SourceId(sid), cid);
+            }
+            true
+        }
         Err(e) => {
             app.ui.status = e;
             false

@@ -45,8 +45,10 @@ pub fn unicode(path: &std::path::Path) -> Result<&str, NotUnicode> {
 }
 
 /// Opens a dropped, picked or command-line file by its extension: a session opens (asking to save
-/// first), an AAF opens the Session Data window, MIDI imports, and anything else imports as audio, decoded in the background so a long
-/// file doesn't freeze the window (#597). A name that is not valid Unicode goes on the status line.
+/// first), an AAF opens the Session Data window, MIDI and video files import onto their respective
+/// tracks (videos without an audio stream import picture-only), and anything else imports as audio,
+/// decoded in the background so a long file doesn't freeze the window (#597). A name that is not
+/// valid Unicode goes on the status line.
 pub fn open_path(app: &mut SoundApp, path: &std::path::Path) {
     let p = match unicode(path) {
         Ok(p) => p,
@@ -63,6 +65,14 @@ pub fn open_path(app: &mut SoundApp, path: &std::path::Path) {
         app.run("window.import_aaf", json!({"path": p}))
     } else if lower.ends_with(".mid") || lower.ends_with(".midi") || lower.ends_with(".smf") {
         app.run("file.import_midi", json!({"path": p}))
+    } else if lower.ends_with(".mp4") || lower.ends_with(".mov") || lower.ends_with(".m4v") {
+        let at = app.engine.session().edit.selection.start;
+        let res = app.run("file.import_video", json!({"path": p, "at": at}));
+        if res.is_ok() {
+            let name = path.file_name().map_or_else(|| p.to_owned(), |n| n.to_string_lossy().into_owned());
+            app.ui.status = crate::localized_format!("Imported {name}", name = name);
+        }
+        res
     } else {
         let at = app.engine.session().edit.selection.start;
         crate::import::start(app, json!({"path": p, "at": at}));

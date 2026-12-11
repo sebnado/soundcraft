@@ -80,19 +80,23 @@ enum Purpose {
     Session,
     Audio,
     Midi,
+    Video,
 }
 
 const SESSION_EXTS: &[&str] = &[io::BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
 const MIDI_EXTS: &[&str] = &["mid", "midi", "smf"];
+const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v"];
 
 impl Purpose {
-    /// A dropped file goes where its extension says: sessions open, MIDI and audio import.
+    /// A dropped file goes where its extension says: sessions open, MIDI, video and audio import.
     fn of(name: &str) -> Self {
         let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
         if SESSION_EXTS.contains(&ext.as_str()) {
             Self::Session
         } else if MIDI_EXTS.contains(&ext.as_str()) {
             Self::Midi
+        } else if VIDEO_EXTS.contains(&ext.as_str()) {
+            Self::Video
         } else {
             Self::Audio
         }
@@ -104,6 +108,7 @@ impl Purpose {
             "session.open" => Some(Self::Session),
             "file.import_audio" => Some(Self::Audio),
             "file.import_midi" => Some(Self::Midi),
+            "file.import_video" => Some(Self::Video),
             _ => None,
         }
     }
@@ -113,6 +118,7 @@ impl Purpose {
             Self::Session => (localization::text("SoundCraft Session").to_owned(), SESSION_EXTS.to_vec()),
             Self::Audio => (localization::text("Audio").to_owned(), craft_audio::DECODE_EXTENSIONS.to_vec()),
             Self::Midi => (localization::text("MIDI").to_owned(), MIDI_EXTS.to_vec()),
+            Self::Video => (localization::text("Video").to_owned(), VIDEO_EXTS.to_vec()),
         }
     }
 }
@@ -202,6 +208,13 @@ impl WebShell {
                 let before = e.session_arc();
                 io::import_midi_bytes(e, &bytes, at, true).map(|_| {
                     e.push_undo(localization::text("Import MIDI"), before);
+                    localized_format!("Imported {name}", name = name)
+                })
+            }
+            Purpose::Video => {
+                let before = e.session_arc();
+                io::import_video_bytes(e, &name, bytes, at).map(|_| {
+                    e.push_undo(localization::text("Import Video"), before);
                     localized_format!("Imported {name}", name = name)
                 })
             }

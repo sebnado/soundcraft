@@ -228,6 +228,8 @@ pub struct Engine {
     pub last_selection: Option<(soundcraft_time::Range, Vec<TrackId>)>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
+    /// Multi-channel sample buffer copied in the Waveform Editor.
+    pub waveform_clipboard: Option<craft_audio::AudioBuffer>,
 }
 
 impl Default for Engine {
@@ -260,6 +262,7 @@ impl Engine {
             messages: Vec::new(),
             last_selection: None,
             imports: Vec::new(),
+            waveform_clipboard: None,
         }
     }
 
@@ -401,8 +404,8 @@ impl Engine {
 
     /// Undo and Redo never change the Edit mode or its settings (Shuffle Lock above all).
     fn keep_edit_mode(&mut self, from: &Session) {
-        use edit::{RELATIVE_GRID, SHUFFLE_LOCK, SNAP_TO_GRID};
-        let flags = [SNAP_TO_GRID, SHUFFLE_LOCK, RELATIVE_GRID];
+        use edit::{AUTO_CROSSFADE_OFF, RELATIVE_GRID, SHUFFLE_LOCK, SNAP_TO_GRID};
+        let flags = [SNAP_TO_GRID, SHUFFLE_LOCK, RELATIVE_GRID, AUTO_CROSSFADE_OFF];
         let ed = &self.doc.edit;
         if ed.edit_mode != from.edit.edit_mode || flags.iter().any(|f| ed.flag(f) != from.edit.flag(f)) {
             let ed = &mut Arc::make_mut(&mut self.doc).edit;

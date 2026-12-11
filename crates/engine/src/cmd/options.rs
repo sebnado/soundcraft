@@ -30,6 +30,12 @@ pub fn specs() -> Vec<CommandSpec> {
         toggle!("options.automation_follows_edit", "Automation Follows Edit", ["Options"], None, automation_follows_edit),
         toggle!("options.markers_follow_edit", "Markers Follow Edit", ["Options"], None, markers_follow_edit),
         toggle!("options.layered_editing", "Layered Editing", ["Options"], None, layered_editing),
+        cmd!(noundo "options.auto_crossfade", "Auto-Crossfade Clips", ["Options"], None, "{value?: bool} — automatically overlap and crossfade audio clips when moved across one another", always, |e, p| {
+            let s = e.session_mut();
+            let on = p.get("value").and_then(Value::as_bool).unwrap_or(!crate::edit::auto_crossfade(s));
+            s.edit.set_flag(crate::edit::AUTO_CROSSFADE_OFF, !on);
+            Ok(json!({"value": on}))
+        }),
         toggle!("options.click", "Click", ["Options"], None, click),
         toggle!("options.countoff", "Count Off", [], None, countoff),
         toggle!("options.midi_merge", "MIDI Merge", [], None, midi_merge),

@@ -40,6 +40,7 @@ mod video;
 mod view;
 mod view_more;
 mod vst3;
+mod waveform;
 mod zoom_toggle;
 
 #[cfg(test)]
@@ -168,6 +169,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
+        v.extend(waveform::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v

@@ -76,26 +76,89 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     crate::docking::show(app, ui, crate::MainWindow::Edit);
 }
 
-/// Three dock toggle tabs for MIDI Editor, Memory Locations and Undo History.
+/// Four dock toggle tabs for Mixer, MIDI Editor, Memory Locations and Undo History,
+/// plus the shared bottom-right Tracks / Waveform mode switcher.
 fn dock_tabs(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let r = ui.max_rect();
+    ui.painter().hline(r.min.x..=r.max.x, r.min.y + 0.5, Stroke::new(1.0, t.border));
     let mut x = r.min.x + 10.0;
     for (label, on, id) in [
+        ("MIXER", app.ui.show_mixer, "window.docked_mixer"),
         ("MIDI EDITOR", app.ui.show_midi_editor, "window.midi_editor"),
         ("MEMORY LOCATIONS", app.ui.show_memory_locations, "window.memory_locations"),
         ("UNDO HISTORY", app.ui.show_undo_history, "window.undo_history"),
     ] {
-        let g = ui.painter().layout_no_wrap(crate::localization::text(label).to_string(), bold(10.5), if on { Color32::WHITE } else { t.text_dim });
+        let translated = crate::localization::text(label);
+        let g = ui.painter().layout_no_wrap(translated.to_string(), bold(10.0), if on { Color32::WHITE } else { t.text_dim });
         let tr = Rect::from_min_size(pos2(x, r.min.y + 2.0), vec2(g.size().x + 16.0, r.height() - 4.0));
+        let resp = ui.interact(tr, ui.scope_id().with(("dock", label)), Sense::click());
         if on {
             ui.painter().rect_filled(tr, 3.0, t.accent_dark);
+            ui.painter().rect_stroke(tr, 3.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(tr, 3.0, t.button);
         }
         ui.painter().galley(pos2(tr.min.x + 8.0, tr.center().y - g.size().y * 0.5), g, Color32::WHITE);
-        if ui.interact(tr, ui.scope_id().with(("dock", label)), Sense::click()).clicked() {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, translated));
+        if resp.clicked() {
             let _ = app.run(id, json!({}));
         }
         x = tr.max.x + 6.0;
+    }
+    draw_view_switcher(app, ui, r, x + 8.0);
+}
+
+/// Shared bottom-right segmented Tracks / Waveform view switcher so the toggle stays in the
+/// exact same screen position across Edit and Waveform views.
+pub(crate) fn draw_view_switcher(app: &mut SoundApp, ui: &mut Ui, bar_rect: Rect, min_x: f32) {
+    let t = Tokens::current();
+    let tabs = [("TRACKS", "tracks", crate::MainWindow::Edit), ("WAVEFORM", "wave", crate::MainWindow::Waveform)];
+    let icon_sz = 12.0_f32;
+    let pad_x = 8.0_f32;
+    let icon_gap = 5.0_f32;
+    let mut measured = Vec::with_capacity(tabs.len());
+    let mut total_w = 4.0_f32;
+    for &(label, icon, target) in &tabs {
+        let on = app.ui.window == target;
+        let translated = crate::localization::text(label);
+        let fg = if on { Color32::WHITE } else { t.text_dim };
+        let g = ui.painter().layout_no_wrap(translated.to_string(), bold(10.0), fg);
+        let w = pad_x + icon_sz + icon_gap + g.size().x + pad_x;
+        total_w += w;
+        measured.push((label, translated, icon, target, on, g, w));
+    }
+    let pill = Rect::from_min_size(pos2(bar_rect.max.x - 10.0 - total_w, bar_rect.min.y + 1.5), vec2(total_w, bar_rect.height() - 3.0));
+    if pill.min.x <= min_x {
+        return;
+    }
+    ui.painter().rect(pill, CornerRadius::same(4), t.toolbar_group, Stroke::new(1.0, t.border), StrokeKind::Inside);
+
+    let mut cur_x = pill.min.x + 2.0;
+    for (label, translated, icon, target, on, g, w) in measured {
+        let tr = Rect::from_min_size(pos2(cur_x, pill.min.y + 1.5), vec2(w, pill.height() - 3.0));
+        let resp = ui.interact(tr, ui.scope_id().with(("view_tab", label)), Sense::click());
+        if on {
+            ui.painter().rect_filled(tr, CornerRadius::same(3), t.accent_dark);
+            ui.painter().rect_stroke(tr, CornerRadius::same(3), Stroke::new(1.0, t.accent), StrokeKind::Inside);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(tr, CornerRadius::same(3), t.button);
+        }
+        let icon_color = if on {
+            Color32::WHITE
+        } else if resp.hovered() {
+            t.text
+        } else {
+            t.text_dim
+        };
+        let icon_rect = Rect::from_center_size(pos2(tr.min.x + pad_x + icon_sz * 0.5, tr.center().y), vec2(icon_sz, icon_sz));
+        crate::icons::draw(ui.painter(), icon_rect, icon, icon_color);
+        ui.painter().galley(pos2(icon_rect.max.x + icon_gap, tr.center().y - g.size().y * 0.5), g, Color32::WHITE);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, translated));
+        if resp.clicked() && !on {
+            app.switch_main_window(target);
+        }
+        cur_x = tr.max.x;
     }
 }
 

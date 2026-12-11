@@ -23,6 +23,7 @@ pub mod pitch_detect;
 pub mod plugins;
 pub mod spectrum;
 mod util;
+pub mod waveform_ops;
 
 pub use offline::FadeShape;
 pub use osc::Waveform;

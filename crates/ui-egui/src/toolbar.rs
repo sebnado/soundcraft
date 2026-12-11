@@ -5,7 +5,7 @@ use crate::widgets::{icon_button, key, key_fill};
 use crate::{SoundApp, icons};
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
-use soundcraft_engine::edit::{SHUFFLE_LOCK, SNAP_TO_GRID};
+use soundcraft_engine::edit::{SHUFFLE_LOCK, SNAP_TO_GRID, auto_crossfade_edit};
 use soundcraft_model::{EditMode, EditState, Session, Tool};
 use soundcraft_time::{FeetFramesValue, GridScale, GridValue, NoteValue, TimeFormat, TimecodeValue, format_length};
 
@@ -220,15 +220,16 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let e = app.engine.session().edit.clone();
+                // 8 toggles of 31.25 + 7 gaps of 2 = 264, matching the 7 x 36 + 6 x 2 tool row above.
                 for (id, icon, on, tip) in option_toggles(&e) {
-                    if icon_button(ui, vec2(36.0, 18.0), icon, on, tip).clicked() {
+                    if icon_button(ui, vec2(31.25, 18.0), icon, on, tip).clicked() {
                         let _ = app.run(id, json!({}));
                     }
                 }
                 let focus = e.keyboard_focus == "commands";
                 if crate::widgets::text_toggle(
                     ui,
-                    vec2(36.0, 18.0),
+                    vec2(31.25, 18.0),
                     "a-z",
                     focus,
                     t.accent,
@@ -244,7 +245,7 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
 }
 
 /// The Edit-window toolbar's option toggles: (command id, icon, on, tooltip).
-fn option_toggles(e: &EditState) -> [(&'static str, &'static str, bool, &'static str); 6] {
+fn option_toggles(e: &EditState) -> [(&'static str, &'static str, bool, &'static str); 7] {
     [
         ("options.tab_to_transient", "tab_transient", e.tab_to_transient, "Tab to Transient"),
         ("options.link_timeline_edit", "link", e.link_timeline_edit, "Link Timeline and Edit Selection"),
@@ -252,6 +253,7 @@ fn option_toggles(e: &EditState) -> [(&'static str, &'static str, bool, &'static
         ("options.insertion_follows_playback", "insertion_follows", e.insertion_follows_playback, "Insertion Follows Playback"),
         ("options.mirrored_midi", "note", e.mirrored_midi, "Mirrored MIDI Editing"),
         ("options.automation_follows_edit", "wave", e.automation_follows_edit, "Automation Follows Edit"),
+        ("options.auto_crossfade", "crossfade", auto_crossfade_edit(e), "Auto-Crossfade Clips"),
     ]
 }
 

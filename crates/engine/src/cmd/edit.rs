@@ -175,7 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Clips",
             [],
             None,
-            "{clips?: [id], by?: samples, to?: position for the first clip that can move (Grid modes snap its sync point), track?: where the first clip's track goes; the others keep their distance}",
+            "{clips?: [id], by?: samples, to?: position for the first clip that can move (Grid modes snap its sync point), track?: where the first clip's track goes; the others keep their distance, auto_crossfade?: bool}",
             has_selection,
             move_clips
         ),
@@ -1003,13 +1003,14 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         _ => delta,
     };
     let effective_delta = first.map_or(delta, |clip| delta.max(clip.start.saturating_neg()));
+    let auto_xfade = p.get("auto_crossfade").and_then(Value::as_bool).unwrap_or_else(|| ops::auto_crossfade(s));
     let s = e.session_mut();
     let n = if mode == EditMode::Shuffle {
         ops::shuffle_clips(s, &ids, delta, &dest).map_err(|why| bad("edit.move_clips", why))?
     } else if effective_delta == 0 && dest.iter().all(|(from, to)| from == to) {
         0
     } else {
-        ops::move_clips(s, &ids, effective_delta, &dest)
+        ops::move_clips_with_auto_crossfade(s, &ids, effective_delta, &dest, auto_xfade)
     };
     s.edit.selected_clips = ids;
     Ok(json!({"moved": n, "by": if mode == EditMode::Shuffle { delta } else { effective_delta }}))

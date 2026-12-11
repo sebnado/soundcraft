@@ -33,7 +33,13 @@ use soundcraft_engine::Engine;
 use soundcraft_ui_egui::{Services, SoundApp, UiState, dialogs, os_window};
 use std::sync::Arc;
 
-struct App(SoundApp, Option<&'static logging::AppLogger>, Env, #[cfg(target_os = "macos")] Option<native_menu::NativeMenu>);
+struct App(
+    SoundApp,
+    Option<&'static logging::AppLogger>,
+    Env,
+    #[cfg(target_os = "macos")] Option<native_menu::NativeMenu>,
+    #[cfg(target_os = "macos")] craft_platform::open::FileIntake,
+);
 
 /// Sends the title only when it changes, remembered here as X11 and Wayland can't read it back.
 fn set_title(ctx: &egui::Context, title: String) {
@@ -61,6 +67,21 @@ impl eframe::App for App {
         if let Some(menu) = &mut self.3 {
             menu.sync(&self.0);
         }
+        // Files opened by Finder double-click, Open With, or Dock drop (`kAEOpenDocuments`).
+        #[cfg(target_os = "macos")]
+        for request in self.4.take() {
+            match request {
+                craft_platform::open::Intake::Open(paths) => {
+                    for path in paths {
+                        dialogs::open_path(&mut self.0, &path);
+                    }
+                }
+                craft_platform::open::Intake::Quit => {
+                    let _ = dialogs::run_or_ask(&mut self.0, "app.quit", serde_json::json!({}));
+                }
+                _ => {}
+            }
+        }
         // Files dropped on the window: audio on an instrument track or a Sampler window loads
         // the sampler; otherwise sessions open and audio/MIDI import.
         for f in self.0.take_dropped_files() {
@@ -87,7 +108,11 @@ impl eframe::App for App {
         let app_name = os_window::name_for(os_window::identity());
         let document = (self.0.engine.session().name.as_str(), self.0.engine.is_dirty());
         let title = if self.0.native_menu_bar {
-            let section = if self.0.ui.window == soundcraft_ui_egui::MainWindow::Edit { "Edit" } else { "Mix" };
+            let section = match self.0.ui.window {
+                soundcraft_ui_egui::MainWindow::Edit => "Edit",
+                soundcraft_ui_egui::MainWindow::Mix => "Mix",
+                soundcraft_ui_egui::MainWindow::Waveform => "Waveform",
+            };
             soundcraft_ui_egui::os_title_with_section(app_name, Some(document), section)
         } else {
             soundcraft_ui_egui::os_title(app_name, Some(document.0))
@@ -162,6 +187,7 @@ fn services() -> Services {
                 "session.open" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
+                "file.import_video" => d.add_filter("Video", &["mp4", "mov", "m4v"]),
                 _ => d.add_filter("Audio", craft_audio::DECODE_EXTENSIONS),
             };
             d.pick_file()
@@ -172,6 +198,7 @@ fn services() -> Services {
         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
             let mut d = match purpose {
                 "file.bounce_mix" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
+                "wave.save_as" => rfd::FileDialog::new().add_filter("WAV Audio", &["wav"]),
                 _ => rfd::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
             };
             if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
@@ -416,6 +443,21 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // Register macOS Apple Events (`kAEOpenDocuments` / `kAEQuitApplication`) before the event
+    // loop starts so Finder double-clicks and Open With work on cold launch and while running.
+    #[cfg(target_os = "macos")]
+    let (intake_ctx, intake, _apple_events) = {
+        let ctx_slot: Arc<std::sync::OnceLock<egui::Context>> = Arc::new(std::sync::OnceLock::new());
+        let wake_slot = Arc::clone(&ctx_slot);
+        let wake = craft_host::Wake::new(move || {
+            if let Some(ctx) = wake_slot.get() {
+                ctx.request_repaint();
+            }
+        });
+        let (intake, sender) = craft_platform::open::FileIntake::new(wake);
+        let events = craft_platform::open::apple_events::install(sender);
+        (ctx_slot, intake, events)
+    };
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
@@ -453,6 +495,7 @@ fn main() -> eframe::Result {
             }
             #[cfg(target_os = "macos")]
             {
+                let _ = intake_ctx.set(cc.egui_ctx.clone());
                 app.services.at_exit = Some(Box::new(finish_at_exit));
             }
             for f in &files {
@@ -476,6 +519,8 @@ fn main() -> eframe::Result {
                 env,
                 #[cfg(target_os = "macos")]
                 menu,
+                #[cfg(target_os = "macos")]
+                intake,
             )))
         }),
     );

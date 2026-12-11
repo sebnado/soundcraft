@@ -434,3 +434,38 @@ fn trim_clip_start_bound_scales_the_offset_by_stretch() {
     let c = trim_clip(&mut s, id, Some(0), None, false).unwrap();
     assert_eq!(c.start, 8000);
 }
+
+#[test]
+fn move_clips_auto_crossfades_on_partial_overlap_and_clears_when_pulled_apart() {
+    let (mut s, t, [a, b, c]) = three_clips();
+    // three_clips: a=[0,1000), b=[1000,3000), c=[5000,6000)
+    let preview = preview_auto_crossfades(&s, t, &[b], Range::new(700, 2700));
+    assert_eq!(preview, vec![Range::new(700, 1000)]);
+
+    // Drag b left by 300 so [700, 2700) overlaps a=[0, 1000) over [700, 1000).
+    assert_eq!(move_clips(&mut s, &[b], -300, &[]), 1);
+    let ca = s.find_clip(a).unwrap().1;
+    let cb = s.find_clip(b).unwrap().1;
+    assert_eq!((ca.start, ca.end(), ca.fade_out.len, ca.fade_out.shape), (0, 1000, 300, FadeShape::EqualPower));
+    assert_eq!((cb.start, cb.end(), cb.fade_in.len, cb.fade_in.shape), (700, 2700, 300, FadeShape::EqualPower));
+
+    // Slide b right by 100 so overlap with a shrinks to 200.
+    assert_eq!(move_clips(&mut s, &[b], 100, &[]), 1);
+    assert_eq!(s.find_clip(a).unwrap().1.fade_out.len, 200);
+    assert_eq!(s.find_clip(b).unwrap().1.fade_in.len, 200);
+
+    // Pull b right by 2400 to [3200, 5200): clears stale crossfade with a, creates 200-sample crossfade with c.
+    assert_eq!(move_clips(&mut s, &[b], 2400, &[]), 1);
+    assert_eq!(s.find_clip(a).unwrap().1.fade_out.len, 0);
+    assert_eq!(s.find_clip(b).unwrap().1.fade_in.len, 0);
+    assert_eq!(s.find_clip(b).unwrap().1.fade_out.len, 200);
+    assert_eq!(s.find_clip(c).unwrap().1.fade_in.len, 200);
+
+    // Disabling auto-crossfade restores overwrite trimming.
+    s.edit.set_flag(AUTO_CROSSFADE_OFF, true);
+    assert!(preview_auto_crossfades(&s, t, &[b], Range::new(700, 2700)).is_empty());
+    assert_eq!(move_clips(&mut s, &[b], -2500, &[]), 1);
+    assert_eq!(s.find_clip(a).unwrap().1.end(), 700);
+    assert_eq!(s.find_clip(a).unwrap().1.fade_out.len, 0);
+    assert_eq!(s.find_clip(b).unwrap().1.fade_in.len, 0);
+}

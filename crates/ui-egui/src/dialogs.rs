@@ -25,7 +25,7 @@ pub use strip_silence::{StripRects, strip_silence_rectangles};
 
 pub mod new_tracks;
 pub mod ops_windows;
-pub(super) mod recent;
+pub mod recent;
 pub mod recovery;
 pub mod spot;
 
@@ -230,6 +230,7 @@ impl Dialogs {
             }
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
+            "file.import_video" => Dialog::PathPrompt { cmd: id.into(), title: "Import Video".into(), path: home, key: "path".into() },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.save" if e.path.is_some() => return false,
             "session.save" | "session.save_as" | "session.save_copy" => Dialog::PathPrompt {
@@ -395,6 +396,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         && !multi
         && cmd != "session.save_as"
         && cmd != "session.save_copy"
+        && cmd != "wave.save_as"
         && key != "dir"
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, &[])
@@ -409,7 +411,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         picked = Some(p);
     }
     if let Some(pick) = &app.services.pick_save
-        && (cmd == "session.save_as" || cmd == "session.save_copy")
+        && (cmd == "session.save_as" || cmd == "session.save_copy" || cmd == "wave.save_as")
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, std::path::Path::new(path.as_str()))
     {
@@ -428,6 +430,14 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     if buttons(ui, crate::localization::text(if replaces { "Replace" } else { "OK" }), enter && !replaces) {
         let mut v = json!({});
         v[key] = json!(path);
+        if cmd == "wave.save_as"
+            && let Some(sid) = app.waveform.source_id
+        {
+            v["source"] = json!(sid.0);
+            if let Some(cid) = app.waveform.clip_id {
+                v["clip"] = json!(cid.0);
+            }
+        }
         if replaces {
             v["replace"] = json!(true);
         }
@@ -892,11 +902,23 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             // Decoded in the background so a long file doesn't freeze the app (#597).
             crate::import::start(app, params);
         } else {
+            let import_name = if cmd == "file.import_video" {
+                params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(|p| std::path::Path::new(p).file_name().map_or_else(|| p.to_owned(), |n| n.to_string_lossy().into_owned()))
+            } else {
+                None
+            };
             match run_then(app, &cmd, params) {
                 Ok(v) if cmd == "file.export_clips" => {
                     app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some(name) = import_name {
+                        app.ui.status = crate::localized_format!("Imported {name}", name = name);
+                    }
+                }
                 Err(e) => app.ui.status = e,
             }
         }
@@ -1252,6 +1274,23 @@ mod tests {
         open_path(&mut app, latin1);
         assert_eq!(app.ui.status, r#""/a/caf\xE9.scraft" is not valid Unicode"#);
         assert!(app.engine.path.is_none() && app.dialogs.open.is_none());
+    }
+
+    #[test]
+    fn open_path_imports_video_without_audio() {
+        let dir = std::env::temp_dir().join(format!("sc-ui-video-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let movie = dir.join("silent.mp4");
+        std::fs::write(&movie, soundcraft_video::synth::h264_mp4(12, 10).unwrap()).unwrap();
+        let mut app = SoundApp::new(Engine::default(), None, crate::Services::default());
+        open_path(&mut app, &movie);
+        let s = app.engine.session();
+        assert_eq!(s.tracks.len(), 1);
+        assert_eq!(s.tracks[0].kind, soundcraft_model::TrackKind::Video);
+        assert_eq!(s.tracks[0].clips().len(), 1);
+        assert!(app.ui.status.contains("silent.mp4"), "{}", app.ui.status);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

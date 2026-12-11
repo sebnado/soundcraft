@@ -209,20 +209,37 @@ pub(super) fn draw_clip(cl: &ClipLane<'_>, clip: &Clip, cut: ClipCut, dim: bool)
     let body = if s.edit.flag("view.clip.transparency") { body.gamma_multiply(0.55) } else { body };
     let corners = cut.corners();
     let outline = Stroke::new(1.0, CLIP_OUTLINE);
+    let prev = crossfade_partner(track, clip);
+    let overlap_x1 = prev.filter(|p| p.start < clip.start).map(|p| x_of(s, tl, p.end()).min(x1)).filter(|&ox1| ox1 > x0);
+    let fill_clip_body = |painter: &egui::Painter| {
+        if let Some(ox1) = overlap_x1 {
+            // Keep the overlapping head of the upper clip semi-transparent so the underlying
+            // clip's waveform shines through for visual beat alignment.
+            let translucent = Color32::from_rgba_unmultiplied(body.r(), body.g(), body.b(), 120);
+            let left_r = Rect::from_min_max(r.min, pos2(ox1, r.max.y));
+            painter.with_clip_rect(painter.clip_rect().intersect(left_r)).rect_filled(r, corners, translucent);
+            if ox1 < r.max.x {
+                let right_r = Rect::from_min_max(pos2(ox1, r.min.y), r.max);
+                painter.with_clip_rect(painter.clip_rect().intersect(right_r)).rect_filled(r, corners, body);
+            }
+        } else {
+            painter.rect_filled(r, corners, body);
+        }
+    };
     if cut.right {
         // The cut's single line is drawn by the next clip: stroke past our right edge and clip it away.
-        painter.rect_filled(r, corners, body);
+        fill_clip_body(painter);
         let past = Rect::from_min_max(r.min, pos2(r.max.x + 2.0, r.max.y));
         painter.with_clip_rect(painter.clip_rect().intersect(r)).rect_stroke(past, corners, outline, StrokeKind::Inside);
     } else {
-        painter.rect(r, corners, body, outline, StrokeKind::Inside);
+        fill_clip_body(painter);
+        painter.rect_stroke(r, corners, outline, StrokeKind::Inside);
     }
     // The body is the whole clip: the name is a small pill drawn over it (see `draw_clip_pills`).
     let body_r = r;
     let vis = body_r.intersect(lane);
     // The waveform and fade curve share the same temporary envelope every frame.
     let (fade_in, fade_out) = clip_preview_fades(clip, app.gesture.as_ref().filter(|_| !dim));
-    let prev = crossfade_partner(track, clip);
     let g = ClipGeom { r, body_r, vis, x0, x1, body, wave, selected, dim, fade_in, fade_out, prev, cut };
     draw_clip_content(cl, clip, &g);
     draw_crossfade_tail(cl, &g);
@@ -379,7 +396,8 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     if let Some(c) = prev.filter(|c| c.fade_out.len > 0) {
         let (a, b) = (x_of(s, tl, c.end().saturating_sub(c.fade_out.len)), x_of(s, tl, c.end()));
         let pts = fade_curve_points(c.fade_out, false, a, b, body_r, painter.ctx().pixels_per_point());
-        painter.with_clip_rect(vis).add(Shape::line(pts, Stroke::new(1.2, fade_col)));
+        let xfade_col = Color32::from_rgba_unmultiplied(255, 255, 255, 165);
+        painter.with_clip_rect(vis).add(Shape::line(pts, Stroke::new(1.3, xfade_col)));
     }
 }
 
